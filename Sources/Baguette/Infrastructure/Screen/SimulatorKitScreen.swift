@@ -21,6 +21,15 @@ final class SimulatorKitScreen: Screen, @unchecked Sendable {
     private var callbackUUIDs: [ObjectIdentifier: NSUUID] = [:]
     private var onFrame: (@Sendable (IOSurface) -> Void)?
 
+    /// Headless simulators (booted with no Simulator.app) update the
+    /// framebuffer IOSurface in place but never fire the per-frame display
+    /// callback — only a one-shot `surfacesChanged` at startup. When
+    /// `BAGUETTE_POLL_FPS` is set we poll `framebufferSurface` on a timer
+    /// and dedupe by IOSurface seed, which delivers a live stream from a
+    /// headless sim. 0 / unset = push-only (the original behaviour).
+    private var pollTimer: DispatchSourceTimer?
+    private var lastSeed: UInt32 = 0
+
     init(udid: String, host: any DeviceHost) {
         self.udid = udid
         self.host = host
@@ -43,9 +52,64 @@ final class SimulatorKitScreen: Screen, @unchecked Sendable {
         }
         self.ioClient = io
         try wireFramebuffer()
+        startPollingIfRequested()
+    }
+
+    /// Current poll rate (Hz). Re-armable at runtime via `setPollRate` so the
+    /// caller can do event-driven polling — idle slow, burst fast after input.
+    private var pollHz = 0
+
+    /// On a headless sim the push callbacks never fire, so optionally poll
+    /// the framebuffer surface at a fixed rate. Seed-deduped so an idle
+    /// screen costs nothing downstream.
+    private func startPollingIfRequested() {
+        guard let raw = ProcessInfo.processInfo.environment["BAGUETTE_POLL_FPS"],
+              let fps = Int(raw), fps > 0 else { return }
+        armPoll(hz: fps)
+    }
+
+    /// (Re)arm the poll timer at `hz`. Idempotent no-op if already at that rate
+    /// (so a burst-then-decay that lands back on the same rate doesn't thrash).
+    func setPollRate(hz: Int) {
+        queue.async { [weak self] in
+            guard let self, hz > 0, hz != self.pollHz, self.onFrame != nil else { return }
+            self.armPoll(hz: hz)
+        }
+    }
+
+    private func armPoll(hz: Int) {
+        pollHz = hz
+        pollTimer?.cancel()
+        let interval = 1.0 / Double(hz)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in self?.pollOnce() }
+        timer.resume()
+        pollTimer = timer
+    }
+
+    /// Read the current largest surface; emit only when its IOSurface seed
+    /// changed since last poll (cheap idle suppression).
+    private func pollOnce() {
+        let surfSel = NSSelectorFromString("framebufferSurface")
+        var best: IOSurface?
+        var bestArea = 0
+        for desc in descriptors {
+            guard let surfObj = desc.perform(surfSel)?.takeUnretainedValue() else { continue }
+            let surf = unsafeBitCast(surfObj, to: IOSurface.self)
+            let area = IOSurfaceGetWidth(surf) * IOSurfaceGetHeight(surf)
+            if area > bestArea { best = surf; bestArea = area }
+        }
+        guard let best else { return }
+        let seed = IOSurfaceGetSeed(best)
+        guard seed != lastSeed else { return }
+        lastSeed = seed
+        onFrame?(best)
     }
 
     func stop() {
+        pollTimer?.cancel()
+        pollTimer = nil
         let unregSel = NSSelectorFromString("unregisterScreenCallbacksWithUUID:")
         for desc in descriptors {
             if let uuid = callbackUUIDs[ObjectIdentifier(desc)],
@@ -102,7 +166,6 @@ final class SimulatorKitScreen: Screen, @unchecked Sendable {
 
         let uuid = NSUUID()
         callbackUUIDs[ObjectIdentifier(desc)] = uuid
-
         let frame: @convention(block) () -> Void = { [weak self] in
             self?.queue.async { self?.captureLatest() }
         }

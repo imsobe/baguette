@@ -16,4 +16,12 @@ protocol Screen: AnyObject, Sendable {
 
     /// Tear down callbacks and release the underlying screen object.
     func stop()
+
+    /// Retune the poll rate (Hz) for headless-sim polling. Default no-op for
+    /// screens that are push-driven (don't poll).
+    func setPollRate(hz: Int)
+}
+
+extension Screen {
+    func setPollRate(hz: Int) {}
 }

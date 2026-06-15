@@ -28,4 +28,14 @@ protocol Stream: AnyObject {
     /// Emit a one-shot JPEG seed so consumers can paint immediately. No-op
     /// for formats that can't carry a seed envelope.
     func requestSnapshot()
+
+    /// Retune the framebuffer POLL rate (Hz) on a headless sim — distinct from
+    /// `config.fps` (the encoder rate). Lets the caller do event-driven polling
+    /// (idle slow, burst fast after input). Default no-op so formats/screens that
+    /// don't poll need no change.
+    func setPollRate(hz: Int)
+}
+
+extension Stream {
+    func setPollRate(hz: Int) {}
 }

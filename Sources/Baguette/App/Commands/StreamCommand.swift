@@ -52,7 +52,7 @@ struct StreamCommand: ParsableCommand {
 
         // Clean shutdown on Ctrl+C — GPU processes wind down.
         signal(SIGINT, SIG_IGN)
-        let src = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        let src = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         src.setEventHandler {
             control.stop()
             stream.stop()
@@ -60,6 +60,13 @@ struct StreamCommand: ParsableCommand {
         }
         src.resume()
 
-        dispatchMain()
+        // The frame source (poll timer / SimulatorKit callback queue) runs on
+        // its own DispatchQueue, so we don't need a CFRunLoop here — we just
+        // have to keep this thread alive. `run()` executes on a Swift
+        // concurrency cooperative thread (root command is AsyncParsableCommand),
+        // NOT the main thread, so `dispatchMain()` traps (EXC_BREAKPOINT) and
+        // `CFRunLoopRun()` returns instantly (no input sources). Block on a
+        // semaphore that only the signal handler / exit releases.
+        DispatchSemaphore(value: 0).wait()
     }
 }

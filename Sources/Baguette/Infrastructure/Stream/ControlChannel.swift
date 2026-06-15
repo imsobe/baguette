@@ -79,6 +79,12 @@ final class ControlChannel: @unchecked Sendable {
                 return
             }
             stream.apply(stream.config.with(scale: Int(scale)))
+        case "set_poll":
+            guard let hz = Self.numeric(dict["hz"]) else {
+                log("control: set_poll missing/invalid hz in \(raw)")
+                return
+            }
+            stream.setPollRate(hz: Int(hz))
         case "force_idr":
             stream.requestKeyframe()
             log("control: force_idr")

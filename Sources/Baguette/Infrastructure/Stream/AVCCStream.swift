@@ -84,6 +84,7 @@ final class AVCCStream: Stream, @unchecked Sendable {
 
     func requestKeyframe() { pendingForceKeyframe = true }
     func requestSnapshot() { pendingSeedSnapshot = true }
+    func setPollRate(hz: Int) { screen?.setPollRate(hz: hz) }
 
     private func handle(_ surface: IOSurface) {
         queue.async { [weak self] in
@@ -98,7 +99,9 @@ final class AVCCStream: Stream, @unchecked Sendable {
         // its own thread and SimulatorKit recycles the framebuffer
         // IOSurface in place — the bare ref races. At scale=1 the scaler
         // produces a 1:1 GPU copy, the stable buffer VT needs.
-        guard let pb = scaler.downscale(surface, scale: config.scale) else { return }
+        guard let pb = scaler.downscale(surface, scale: config.scale) else {
+            return
+        }
         if pendingSeedSnapshot {
             pendingSeedSnapshot = false
             if let bytes = jpeg.encode(pb) {
